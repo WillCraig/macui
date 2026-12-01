@@ -1,0 +1,38 @@
+{
+  "name": "Drive MacUI Demo",
+  "steps": [
+    {
+      "action": "find",
+      "app": "MacUIDemo",
+      "query": "role=AXButton title=Run"
+    },
+    {
+      "action": "set-value",
+      "app": "MacUIDemo",
+      "query": "identifier=nameField",
+      "value": "Ada"
+    },
+    {
+      "action": "press",
+      "app": "MacUIDemo",
+      "query": "role=AXButton title=Run"
+    },
+    {
+      "action": "wait",
+      "app": "MacUIDemo",
+      "query": "identifier=statusLabel contains=Ready",
+      "timeout": 10
+    },
+    {
+      "action": "menu",
+      "app": "MacUIDemo",
+      "menu": "File > New"
+    },
+    {
+      "action": "screenshot",
+      "app": "MacUIDemo",
+      "output": "Demo/demo-screenshot.png",
+      "overlay": true
+    }
+  ]
+}

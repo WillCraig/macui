@@ -1,0 +1,16 @@
+{
+  "name": "This must stop on the password field",
+  "steps": [
+    {
+      "action": "set-value",
+      "app": "MacUIDemo",
+      "query": "identifier=passwordField",
+      "value": "hunter2-typed"
+    },
+    {
+      "action": "press",
+      "app": "MacUIDemo",
+      "query": "role=AXButton title=Run"
+    }
+  ]
+}
