@@ -28,16 +28,16 @@ macui safety-rules --pretty
 
 `evaluate` is this loop and nothing else:
 
-```372:380:Sources/MacUIKit/Safety/SafetyGuard.swift
-    public static func evaluate(_ context: SafetyContext) -> SafetyDecision {
-        for rule in rules {
-            if let detail = rule.matches(context) {
-                let why = detail.isEmpty ? rule.why : "\(rule.why) \(detail)"
-                return .block(rule: rule.name, why: why)
-            }
+```swift
+public static func evaluate(_ context: SafetyContext) -> SafetyDecision {
+    for rule in rules {
+        if let detail = rule.matches(context) {
+            let why = detail.isEmpty ? rule.why : "\(rule.why) \(detail)"
+            return .block(rule: rule.name, why: why)
         }
-        return .allow
     }
+    return .allow
+}
 ```
 
 Matchers return a detail built from catalog phrases, process signatures, container kinds, and the target role. They do not copy container text, typed values, or secure-field contents into the message (`SafetyGuard.swift` 516–521).
