@@ -18,6 +18,20 @@ Expose the existing commands as an MCP server that a desktop agent can call: the
 
 Record a session as the same JSON `macui run` already executes: app, query or path, and the action. Replay goes through `ScriptRunner`. Recording should store the safety decision that was made, not a way to skip it. Secure field values are not recorded.
 
-## Xcode build-button flows
+## Xcode surface
 
-Drive a normal Xcode control that is not an approval: select a scheme target in the toolbar, press the build button, and read the report navigator. The `approvalDialog` rule already refuses an Xcode sheet that asks about an agent or MCP. A build flow has to keep using that rule. It must not press an agent-approval or permission dialog to "get the build through".
+`macui xcode` drives scheme and destination selection, Build/Run/Test/Stop, the Product menu, the report, issue, and test navigators, a single test with `--until-failure`, the Simulator names under the destination popup, Signing & Capabilities, Settings tabs, and Organizer archive, distribute, and notarize. The commands are in the README. They go through `ScriptRunner` and `UIDriver`. Build and test do not press Allow.
+
+The queries live in `Sources/MacUIKit/Xcode/XcodeSurface.swift`. Unit tests resolve them against a mock accessibility tree. They have not been compared with a live Xcode. On a Mac, check:
+
+- Product menu titles, including Clean Build Folder, and Product > Scheme / Product > Destination.
+- Toolbar scheme and destination popups against `schemePopupQueries` and `destinationPopupQueries`.
+- Navigator controls and the list identifiers `reportNavigatorList`, `issueNavigatorList`, and `testNavigatorList`. Rows are read as `AXStaticText`.
+- The test run control title: `Run {testName}`, `Run {testName}()`, or `{testName}`.
+- Signing & Capabilities and the Team popup.
+- `Xcode > Settings…` (and older `Preferences…`) and the Accounts, Components, and Intelligence tabs.
+- Window > Organizer, Archives, Distribute App, and Notarize.
+- Trust, Replace, and Revert button titles. `macui xcode confirm` only presses those three.
+- Simulator names as destination-popup descendants whose titles contain "Simulator".
+
+`macui config allow-xcode-mcp-approval` is off by default and applies only to bundle `com.apple.dt.Xcode`. On a Mac, with it enabled, a `macui press` on the MCP Allow button should write `~/Library/Application Support/macui/xcode-mcp-approval-audit.log` and then a build can proceed. With it off, that press exits 3. A menu while the sheet is open stays blocked either way. A password prompt, a Keychain dialog, and a System Settings privacy pane stay blocked with the opt-in on.

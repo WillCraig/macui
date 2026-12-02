@@ -25,6 +25,9 @@ final class SafetyGuardTests: XCTestCase {
         XCTAssertTrue(plain.contains("Does not block:"))
         XCTAssertTrue(plain.contains("SecurityAgent"))
         XCTAssertTrue(plain.contains("override flag: none"))
+        XCTAssertTrue(plain.contains("off by default"))
+        XCTAssertTrue(document.contract.xcodeMCPApprovalOptIn.contains("off by default"))
+        XCTAssertFalse(document.contract.overrideFlagExists)
     }
 
     func testAllowDoesNotWriteOrThrow() {
@@ -251,34 +254,237 @@ final class SafetyGuardTests: XCTestCase {
         XCTAssertEqual(touchRule, .approvalDialog)
     }
 
-    func testXcodeAgentPromptIsBlockedAndEditorTextIsNot() {
-        let mcp = SafetyGuard.evaluate(TestFixtures.context(
+    func testXcodeAgentPromptIsBlockedAndEditorTextIsNot() throws {
+        let mcp = TestFixtures.context(
             app: "Xcode",
             bundle: "com.apple.dt.Xcode",
             title: "Allow",
             kind: .sheet,
-            text: "Allow the agent to use the MCP server?",
+            text: "Allow the agent to use the MCP server? \(TestFixtures.sentinel)",
             windowTitle: "Xcode"
-        ))
-        guard case .block(let rule, let why) = mcp else { return XCTFail("mcp prompt allowed") }
+        )
+        let blocked = SafetyGuard.evaluate(mcp)
+        guard case .block(let rule, let why) = blocked else { return XCTFail("mcp prompt allowed") }
         XCTAssertEqual(rule, .approvalDialog)
         XCTAssertTrue(why.contains("mcp") || why.contains("agent"))
-        let editor = SafetyGuard.evaluate(TestFixtures.context(
+        XCTAssertFalse(why.contains(TestFixtures.sentinel))
+
+        var optedIn = mcp
+        optedIn.xcodeMCPApprovalEnabled = true
+        XCTAssertEqual(SafetyGuard.evaluate(optedIn), .allow)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("macui-audit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let audit = directory.appendingPathComponent("audit.log").path
+        var audited = optedIn
+        audited.caller = "agent-loop"
+        audited.auditLogPath = audit
+        XCTAssertNoThrow(try SafetyGuard.enforce(audited, write: { message in
+            XCTFail("allowed press wrote a block message: \(message)")
+        }))
+        let records = try XcodeMCPApprovalAudit.records(at: audit)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records[0].caller, "agent-loop")
+        XCTAssertEqual(records[0].action, "press")
+        XCTAssertEqual(records[0].title, "Allow")
+        XCTAssertEqual(records[0].bundleIdentifier, "com.apple.dt.Xcode")
+        XCTAssertEqual(records[0].decision, "allow-xcode-mcp-approval")
+        XCTAssertTrue(records[0].dialogText.contains(TestFixtures.sentinel))
+        XCTAssertTrue(records[0].timestamp.contains("T"))
+        let formatter = ISO8601DateFormatter()
+        XCTAssertNotNil(formatter.date(from: records[0].timestamp))
+
+        var missingLog = optedIn
+        missingLog.auditLogPath = nil
+        XCTAssertThrowsError(try SafetyGuard.enforce(missingLog)) { error in
+            XCTAssertTrue((error as? MacUIError)?.description.contains("audit log") ?? false)
+        }
+        XCTAssertEqual(try XcodeMCPApprovalAudit.records(at: audit).count, 1)
+
+        let always = TestFixtures.context(
+            app: "Xcode",
+            bundle: "com.apple.dt.Xcode",
+            title: "Always Allow",
+            kind: .sheet,
+            text: "Always Allow the model context protocol server?",
+            xcodeMCPApprovalEnabled: true,
+            auditLogPath: audit
+        )
+        XCTAssertEqual(SafetyGuard.evaluate(always), .allow)
+
+        let editor = TestFixtures.context(
             app: "Xcode",
             bundle: "com.apple.dt.Xcode",
             title: "Run",
             kind: .window,
             text: "mcp.swift\nRun",
-            windowTitle: "mcp.swift"
-        ))
-        XCTAssertEqual(editor, .allow)
+            windowTitle: "mcp.swift",
+            xcodeMCPApprovalEnabled: true,
+            auditLogPath: audit
+        )
+        XCTAssertEqual(SafetyGuard.evaluate(editor), .allow)
+        XCTAssertNoThrow(try SafetyGuard.enforce(editor))
+        XCTAssertEqual(try XcodeMCPApprovalAudit.records(at: audit).count, 1)
+
         let agentOnly = SafetyGuard.evaluate(TestFixtures.context(
             app: "Xcode",
             bundle: "com.apple.dt.Xcode",
             kind: .dialog,
-            text: "The agent finished indexing."
+            text: "The agent finished indexing.",
+            xcodeMCPApprovalEnabled: true
         ))
         XCTAssertEqual(agentOnly, .allow)
+    }
+
+    func testXcodeMCPApprovalOptInNeverLeaks() {
+        let allowedSheet = "Allow the agent to use the MCP server?"
+        func mcp(
+            action: MutatingAction = .press,
+            app: String = "Xcode",
+            bundle: String? = "com.apple.dt.Xcode",
+            process: String? = nil,
+            role: String = "AXButton",
+            title: String? = "Allow",
+            label: String? = nil,
+            kind: ContainerKind = .sheet,
+            text: String = allowedSheet,
+            otherDialogs: [String] = [],
+            secure: Bool = false
+        ) -> SafetyContext {
+            TestFixtures.context(
+                action: action,
+                app: app,
+                bundle: bundle,
+                process: process,
+                role: role,
+                title: title,
+                label: label,
+                kind: kind,
+                text: text,
+                otherDialogs: otherDialogs,
+                xcodeMCPApprovalEnabled: true,
+                caller: "agent-loop",
+                auditLogPath: "/tmp/macui-should-not-write.log"
+            )
+        }
+        func assertBlocked(_ context: SafetyContext, _ expected: SafetyRuleName, _ note: String) {
+            let decision = SafetyGuard.evaluate(context)
+            guard case .block(let rule, let why) = decision else {
+                return XCTFail("\(note) was allowed")
+            }
+            XCTAssertEqual(rule, expected, note)
+            XCTAssertFalse(why.contains(TestFixtures.sentinel), note)
+        }
+
+        assertBlocked(mcp(app: "Xcode", bundle: "com.example.FakeXcode"), .approvalDialog, "wrong bundle")
+        assertBlocked(mcp(app: "Xcode", bundle: nil), .approvalDialog, "name only")
+        assertBlocked(mcp(bundle: "com.apple.dt.Xcode.helper"), .approvalDialog, "bundle suffix")
+        assertBlocked(
+            mcp(app: "Notes", bundle: "com.apple.Notes"),
+            .approvalDialog,
+            "other bundle"
+        )
+        assertBlocked(mcp(action: .key, kind: .window, otherDialogs: [allowedSheet]), .approvalDialog, "key")
+        assertBlocked(mcp(action: .menu, role: "AXMenuItem", kind: .menu, otherDialogs: [allowedSheet]), .approvalDialog, "menu")
+        assertBlocked(mcp(action: .setValue), .approvalDialog, "set-value")
+        assertBlocked(mcp(action: .focus), .approvalDialog, "focus")
+        assertBlocked(mcp(title: "Don't Allow"), .approvalDialog, "don't allow")
+        assertBlocked(mcp(title: "OK"), .approvalDialog, "ok button")
+        assertBlocked(mcp(role: "AXStaticText", title: "Allow"), .approvalDialog, "static text")
+        assertBlocked(mcp(title: "Allow", label: "Don't Allow"), .approvalDialog, "mixed label")
+        assertBlocked(
+            mcp(text: "Allow the agent to use the MCP server. Enter your password."),
+            .approvalDialog,
+            "password wording"
+        )
+        assertBlocked(
+            mcp(text: "Allow the agent. Demo would like to access the camera."),
+            .approvalDialog,
+            "camera permission"
+        )
+        assertBlocked(
+            mcp(text: "Allow the agent to update the keychain."),
+            .approvalDialog,
+            "keychain wording"
+        )
+        assertBlocked(
+            mcp(text: "Allow the agent to change privacy settings for MCP."),
+            .approvalDialog,
+            "privacy wording"
+        )
+        assertBlocked(
+            TestFixtures.context(
+                app: "System Settings",
+                bundle: "com.apple.systempreferences",
+                title: "Allow",
+                kind: .window,
+                text: "Allow",
+                windowTitle: "Privacy & Security",
+                xcodeMCPApprovalEnabled: true
+            ),
+            .privacySettingsPane,
+            "privacy pane"
+        )
+        assertBlocked(
+            TestFixtures.context(
+                app: "SecurityAgent",
+                bundle: "com.apple.SecurityAgent",
+                process: "SecurityAgent",
+                title: "Allow",
+                kind: .dialog,
+                text: allowedSheet,
+                xcodeMCPApprovalEnabled: true
+            ),
+            .systemAuthProcess,
+            "auth process"
+        )
+        assertBlocked(
+            TestFixtures.context(
+                app: "Keychain Access",
+                bundle: "com.apple.keychainaccess",
+                title: "Allow",
+                kind: .dialog,
+                text: "Allow the agent to use your keychain.",
+                xcodeMCPApprovalEnabled: true
+            ),
+            .keychainPrompt,
+            "keychain dialog"
+        )
+        assertBlocked(
+            TestFixtures.context(
+                app: "Xcode",
+                bundle: "com.apple.dt.Xcode",
+                role: "AXSecureTextField",
+                title: "Password",
+                kind: .sheet,
+                text: allowedSheet,
+                secure: true,
+                xcodeMCPApprovalEnabled: true
+            ),
+            .secureTextField,
+            "secure field"
+        )
+        assertBlocked(
+            TestFixtures.context(
+                app: "MacUI Demo",
+                bundle: "com.example.MacUIDemo",
+                title: "Allow",
+                kind: .sheet,
+                text: "Don’t Allow\nMacUI Demo would like to access the camera.",
+                xcodeMCPApprovalEnabled: true
+            ),
+            .approvalDialog,
+            "camera sheet outside Xcode"
+        )
+        assertBlocked(
+            mcp(title: "Trust", text: "Allow the agent to use the MCP server?\nTrust"),
+            .approvalDialog,
+            "trust inside an MCP sheet"
+        )
+
+        let editor = SafetyGuard.evaluate(mcp(title: "Run", kind: .window, text: "mcp.swift\nRun"))
+        XCTAssertEqual(editor, .allow)
     }
 
     func testKeyAndMenuSeeOtherOpenDialogs() {
@@ -359,6 +565,7 @@ final class SafetyGuardTests: XCTestCase {
             "Models.swift": 1,
             "TreeBuilder.swift": 8,
             "UIDriver.swift": 6,
+            "XcodeMCPApprovalStore.swift": 4,
         ])
         let driver = try String(contentsOf: root.appendingPathComponent("MacUIKit/Driver/UIDriver.swift"), encoding: .utf8)
         XCTAssertEqual(stripLineComments(driver).components(separatedBy: "SafetyGuard.enforce").count - 1, 5)

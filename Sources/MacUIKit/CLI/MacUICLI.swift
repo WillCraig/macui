@@ -53,7 +53,9 @@ public enum MacUICLI {
     public static func run(
         _ arguments: [String],
         driver explicitDriver: UIDriver? = nil,
-        output: any CLIOutput = StandardCLIOutput()
+        output: any CLIOutput = StandardCLIOutput(),
+        decisions: XcodeMCPApprovalStore? = nil,
+        makeDriver: (@Sendable (SafetySession) -> UIDriver?)? = nil
     ) async -> Int32 {
         do {
             let parsed = try ParsedCommand.parse(arguments)
@@ -73,13 +75,24 @@ public enum MacUICLI {
                 return 0
             case .permissions:
                 return try await permissions(parsed: parsed, driver: explicitDriver, output: output)
-            case .apps, .tree, .find, .press, .setValue, .focus, .menu, .key, .wait, .screenshot, .run:
-                guard let driver = explicitDriver ?? liveDriver() else {
+            case .config:
+                let store = decisions ?? XcodeMCPApprovalStore(directory: XcodeMCPApprovalStore.defaultDirectory())
+                return try handleConfig(parsed, store: store, output: output)
+            case .apps, .tree, .find, .press, .setValue, .focus, .menu, .key, .wait, .screenshot, .run, .xcode:
+                let session = session(for: parsed, decisions: decisions)
+                guard let driver = resolvedDriver(
+                    explicit: explicitDriver,
+                    session: session,
+                    makeDriver: makeDriver
+                ) else {
                     return fail(
                         MacUIError.requiresMacOS(parsed.command.rawValue),
                         pretty: parsed.pretty,
                         output: output
                     )
+                }
+                if parsed.command == .xcode {
+                    return try await xcode(parsed, driver: driver, output: output)
                 }
                 return try await perform(parsed, driver: driver, output: output)
             }
@@ -91,12 +104,33 @@ public enum MacUICLI {
         }
     }
 
-    static func liveDriver() -> UIDriver? {
+    static func liveDriver(session: SafetySession = .standard) -> UIDriver? {
         #if os(macOS)
-        UIDriver(backend: LiveAXBackend())
+        UIDriver(backend: LiveAXBackend(), session: session)
         #else
         nil
         #endif
+    }
+
+    /// The explicit driver wins, including its session. The live driver, or
+    /// `makeDriver` in tests, receives the session loaded from the local decision.
+    private static func resolvedDriver(
+        explicit: UIDriver?,
+        session: SafetySession,
+        makeDriver: (@Sendable (SafetySession) -> UIDriver?)?
+    ) -> UIDriver? {
+        if let explicit {
+            return explicit
+        }
+        if let makeDriver {
+            return makeDriver(session)
+        }
+        return liveDriver(session: session)
+    }
+
+    private static func session(for parsed: ParsedCommand, decisions: XcodeMCPApprovalStore?) -> SafetySession {
+        let store = decisions ?? XcodeMCPApprovalStore(directory: XcodeMCPApprovalStore.defaultDirectory())
+        return SafetySession.from(store: store, caller: parsed.flags["caller"] ?? "macui")
     }
 
     private static func perform(
@@ -105,7 +139,7 @@ public enum MacUICLI {
         output: any CLIOutput
     ) async throws -> Int32 {
         switch parsed.command {
-        case .help, .version, .safetyRules, .permissions:
+        case .help, .version, .safetyRules, .permissions, .config, .xcode:
             throw MacUIError.backend("internal command dispatch")
         case .apps:
             try rejectExtra(parsed)
@@ -228,6 +262,69 @@ public enum MacUICLI {
             }
             return report.exitCode
         }
+    }
+
+    private static func xcode(
+        _ parsed: ParsedCommand,
+        driver: UIDriver,
+        output: any CLIOutput
+    ) async throws -> Int32 {
+        var flags = parsed.flags
+        flags.removeValue(forKey: "caller")
+        let action = try XcodeCommand.parse(positionals: parsed.positionals, flags: flags)
+        let result = await XcodeRunner(driver: driver).run(action)
+        if parsed.pretty {
+            output.writeStdout(prettyXcode(result))
+        } else {
+            output.writeStdout(try json(result))
+        }
+        return result.exitCode
+    }
+
+    private static func handleConfig(
+        _ parsed: ParsedCommand,
+        store: XcodeMCPApprovalStore,
+        output: any CLIOutput
+    ) throws -> Int32 {
+        let command = try XcodeMCPApprovalCommand.parse(positionals: parsed.positionals, flags: parsed.flags)
+        switch command {
+        case .enable(let bundle, let caller):
+            _ = try store.enable(bundle: bundle, caller: caller)
+            return try emitConfig("enable", store: store, pretty: parsed.pretty, output: output)
+        case .disable(let caller):
+            _ = try store.disable(caller: caller)
+            return try emitConfig("disable", store: store, pretty: parsed.pretty, output: output)
+        case .status:
+            return try emitConfig("status", store: store, pretty: parsed.pretty, output: output)
+        }
+    }
+
+    private static func emitConfig(
+        _ command: String,
+        store: XcodeMCPApprovalStore,
+        pretty: Bool,
+        output: any CLIOutput
+    ) throws -> Int32 {
+        let decision = store.load()
+        let body = ConfigBody(
+            ok: true,
+            command: command,
+            enabled: store.isOptedIn(),
+            bundleIdentifier: XcodeMCPApprovalStore.onlyBundle,
+            recordedEnabled: decision?.enabled,
+            recordedBundle: decision?.bundleIdentifier,
+            caller: decision?.caller,
+            updatedAt: decision?.updatedAt,
+            path: store.decisionURL.path,
+            auditLog: store.auditLogURL.path,
+            note: XcodeMCPApprovalStore.note
+        )
+        if pretty {
+            output.writeStdout(prettyConfig(body))
+        } else {
+            output.writeStdout(try json(body))
+        }
+        return 0
     }
 
     private static func permissions(
@@ -486,6 +583,40 @@ public enum MacUICLI {
         """
     }
 
+    private static func prettyXcode(_ result: XcodeRunResult) -> String {
+        var lines = ["\(result.command): \(result.summary)"]
+        if let results = result.results {
+            for item in results.items {
+                lines.append("\(item.status)\t\(item.title)\t\(item.detail)")
+            }
+        }
+        if let devices = result.devices {
+            lines.append(contentsOf: devices)
+        }
+        if let texts = result.texts {
+            lines.append(contentsOf: texts)
+        }
+        if let attempts = result.attempts {
+            lines.append("attempts: \(attempts)")
+        }
+        lines.append("exit: \(result.exitCode)")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func prettyConfig(_ body: ConfigBody) -> String {
+        """
+        \(body.command): \(body.enabled ? "enabled" : "disabled")
+        bundle: \(body.bundleIdentifier)
+        recorded bundle: \(body.recordedBundle ?? "")
+        caller: \(body.caller ?? "")
+        updated: \(body.updatedAt ?? "")
+        decision: \(body.path)
+        audit: \(body.auditLog)
+        \(body.note)
+
+        """
+    }
+
     private static func prettyScript(_ report: ScriptReport) -> String {
         var lines: [String] = []
         if let name = report.name { lines.append(name) }
@@ -521,6 +652,8 @@ private struct ParsedCommand {
         case permissions
         case safetyRules = "safety-rules"
         case run
+        case xcode
+        case config
     }
 
     var pretty: Bool
@@ -545,10 +678,23 @@ private struct ParsedCommand {
         var flags: [String: String] = [:]
         var bools = Set<String>()
         var positionals: [String] = []
-        let valueFlags: Set<String> = [
+        var valueFlags: Set<String> = [
             "app", "depth", "role", "title", "identifier", "label", "contains",
             "timeout", "window", "output", "o",
         ]
+        switch command {
+        case .xcode:
+            valueFlags.formUnion([
+                "scheme", "destination", "only-testing", "until-failure", "navigator",
+                "team", "tab", "select", "caller",
+            ])
+        case .config:
+            valueFlags.formUnion(["bundle", "caller"])
+        case .press, .setValue, .focus, .menu, .key, .run:
+            valueFlags.insert("caller")
+        default:
+            break
+        }
         let boolFlags: Set<String> = ["overlay"]
         var index = 1
         while index < args.count {
@@ -629,6 +775,20 @@ private struct ErrorBody: Encodable {
     var exitCode: Int32
 }
 
+private struct ConfigBody: Encodable {
+    var ok: Bool
+    var command: String
+    var enabled: Bool
+    var bundleIdentifier: String
+    var recordedEnabled: Bool?
+    var recordedBundle: String?
+    var caller: String?
+    var updatedAt: String?
+    var path: String
+    var auditLog: String
+    var note: String
+}
+
 private struct PermissionBody: Encodable {
     var ok: Bool
     var accessibility: PermissionState
@@ -646,6 +806,14 @@ JSON on stdout is the default. --pretty prints plain text.
 Safety refusals also print a fixed message on stderr and exit 3.
 There is no override flag. Run `macui safety-rules` and read SAFETY.md.
 
+Xcode MCP Allow sheets stay blocked unless a local decision enables them:
+  macui config allow-xcode-mcp-approval enable --bundle com.apple.dt.Xcode [--caller name]
+  macui config allow-xcode-mcp-approval disable [--caller name]
+  macui config allow-xcode-mcp-approval status
+The decision is off by default. It never applies to another bundle, to System
+Settings, to auth or password prompts, or to Keychain dialogs. Each allowed
+press is appended to the audit log. --caller names that press in the log.
+
   macui apps
   macui tree --app <name|bundle> [--depth N]
   macui find --app <name|bundle> [--role AXButton] [--title Run] [--identifier id]
@@ -660,6 +828,19 @@ There is no override flag. Run `macui safety-rules` and read SAFETY.md.
   macui permissions
   macui safety-rules
   macui run script.json
+  macui xcode scheme --select <scheme>
+  macui xcode destination --select <destination>
+  macui xcode simulator [--select <simulator>]
+  macui xcode build [--scheme <scheme>] [--destination <destination>]
+  macui xcode run [--scheme <scheme>] [--destination <destination>]
+  macui xcode test [--scheme <scheme>] [--only-testing <id>] [--until-failure N]
+  macui xcode stop
+  macui xcode product <build|run|test|stop|clean|archive|profile|analyze>
+  macui xcode results [--navigator report|issue|test]
+  macui xcode signing [--team <team>]
+  macui xcode settings --tab <accounts|components|intelligence>
+  macui xcode organizer <archive|distribute|notarize> [--scheme <scheme>]
+  macui xcode confirm <trust|replace|revert>
 
 Queries are key=value pairs: role, title, identifier, label, contains.
 Paths look like AXWindow[0]/AXButton[0]. A quoted title in a path is ignored.
@@ -667,5 +848,8 @@ Press, set-value, and focus require exactly one match.
 wait polls every 200ms until a match is enabled. The interval is fixed.
 
 Exit codes: 0 success, 1 error, 2 needs macOS, 3 blocked by a safety rule.
+`xcode build`, `xcode test`, and `xcode results` exit 4 when the navigator reports a failure.
+`xcode test --until-failure N` stops early when the named test fails and exits 4.
+It exits 0 when every attempt passes. Build and test commands do not press Allow.
 
 """
