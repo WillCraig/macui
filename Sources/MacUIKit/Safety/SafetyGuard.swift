@@ -6,11 +6,17 @@ import Foundation
 /// which element values are redacted, and which strings are eligible as evidence.
 /// `UIDriver` calls `SafetyGuard.enforce` once immediately before each mutating
 /// action. Nothing in this file sleeps, opens a network connection, draws random
-/// numbers, or provides an override.
+/// numbers, or provides an override flag. The only write is the Xcode MCP
+/// approval audit log, and only after the opt-in has already allowed that press.
 ///
 /// Rules are the `rules` table. `evaluate` walks that table in order and stops
 /// at the first match. Phrases, process names, and pane markers below are
 /// exhaustive: text that is not in those lists does not match.
+///
+/// The Xcode MCP opt-in is not an override flag and it is off unless the caller
+/// copies a local decision into `SafetyContext`. `matchApprovalDialog` is the
+/// only matcher that reads it, and only for a press on the Allow button of an
+/// MCP or agent sheet in bundle `com.apple.dt.Xcode`.
 public enum SafetyGuard {
     // MARK: - Names
 
@@ -322,6 +328,42 @@ public enum SafetyGuard {
         TextMarker(text: "agent", mode: .wholeWord),
     ]
 
+    /// Even with the local opt-in on, an Xcode sheet that contains one of these
+    /// markers stays blocked. Password, authentication, privacy, keychain, and
+    /// TCC-style access prompts are not MCP Allow presses.
+    public static let xcodeMCPApprovalBlockedMarkers: [TextMarker] = [
+        TextMarker(text: "password", mode: .wholeWord),
+        TextMarker(text: "passwords", mode: .wholeWord),
+        TextMarker(text: "authentication", mode: .substring),
+        TextMarker(text: "touch id", mode: .substring),
+        TextMarker(text: "touchid", mode: .substring),
+        TextMarker(text: "would like to access", mode: .substring),
+        TextMarker(text: "wants to access", mode: .substring),
+        TextMarker(text: "would like to control", mode: .substring),
+        TextMarker(text: "wants to control", mode: .substring),
+        TextMarker(text: "control your computer", mode: .substring),
+        TextMarker(text: "control this computer", mode: .substring),
+        TextMarker(text: "privacy & security", mode: .substring),
+        TextMarker(text: "privacy and security", mode: .substring),
+        TextMarker(text: "screen recording", mode: .substring),
+        TextMarker(text: "full disk access", mode: .substring),
+        TextMarker(text: "input monitoring", mode: .substring),
+        TextMarker(text: "keychain", mode: .substring),
+        TextMarker(text: "privacy", mode: .wholeWord),
+        TextMarker(text: "accessibility", mode: .wholeWord),
+        TextMarker(text: "tcc", mode: .wholeWord),
+    ]
+
+    public static let xcodeMCPApprovalOptInDescription = "off by default; a local decision can allow a press on the Allow button of an MCP or agent sheet in com.apple.dt.Xcode only"
+
+    static let xcodeMCPAllowRoles: Set<String> = [
+        "AXButton",
+        "AXCheckBox",
+        "AXRadioButton",
+        "AXPopUpButton",
+        "AXLink",
+    ]
+
     // MARK: - Rule table
 
     /// The only block list. `evaluate` does not contain any other condition.
@@ -361,8 +403,8 @@ public enum SafetyGuard {
         // approvalDialog — permission wording, including Xcode agent/MCP prompts.
         SafetyRule(
             name: .approvalDialog,
-            blocks: "Mutating actions on a sheet, dialog, or system dialog whose text contains both an approval phrase and a permission-context phrase. For key and menu, other open dialogs in that app are judged the same way. Inside Xcode, a sheet or dialog whose text contains MCP or \"model context protocol\", or contains \"agent\" together with an approval phrase, is blocked even when the generic pair of lists would not both match. Key and menu also see other open Xcode dialogs.",
-            doesNotBlock: "A button titled Allow in a normal window. A dialog that says Allow but has none of the permission-context phrases. A dialog that talks about access but uses none of the approval phrases (OK and Cancel are not approval phrases). An Xcode editor window, including a file whose name contains MCP. Read-only inspection. A press whose target sits outside the dialog is judged on that target; key and menu are the actions that also see other open dialogs.",
+            blocks: "Mutating actions on a sheet, dialog, or system dialog whose text contains both an approval phrase and a permission-context phrase. For key and menu, other open dialogs in that app are judged the same way. Inside Xcode, a sheet or dialog whose text contains MCP or \"model context protocol\", or contains \"agent\" together with an approval phrase, is blocked even when the generic pair of lists would not both match. Key and menu also see other open Xcode dialogs. The Xcode MCP or agent case stays blocked unless the local opt-in is enabled. The opt-in is off by default.",
+            doesNotBlock: "A button titled Allow in a normal window. A dialog that says Allow but has none of the permission-context phrases. A dialog that talks about access but uses none of the approval phrases (OK and Cancel are not approval phrases). An Xcode editor window, including a file whose name contains MCP. Read-only inspection. A press whose target sits outside the dialog is judged on that target; key and menu are the actions that also see other open dialogs. With the local opt-in enabled, a press on an Allow or Always Allow button in an MCP or agent sheet whose bundle id is com.apple.dt.Xcode, when that sheet is not a password, authentication, privacy, keychain, or other permission prompt. The opt-in does not allow other bundles, other actions, System Settings, auth processes, or Keychain dialogs.",
             why: "The target is an approval or permission dialog, including an Xcode agent or MCP approval prompt.",
             matches: matchApprovalDialog
         ),
@@ -408,6 +450,7 @@ public enum SafetyGuard {
     ) throws {
         switch evaluate(context) {
         case .allow:
+            try auditPermittedXcodeMCPApproval(context)
             return
         case .block(let rule, let why):
             let message = blockMessage(rule: rule, why: why, context: context)
@@ -454,7 +497,8 @@ public enum SafetyGuard {
                 randomBehavior: false,
                 firstMatchWins: true,
                 mutatingActions: mutatingActions.map(\.rawValue),
-                dialogContainerKinds: ["sheet", "dialog", "systemDialog"]
+                dialogContainerKinds: ["sheet", "dialog", "systemDialog"],
+                xcodeMCPApprovalOptIn: xcodeMCPApprovalOptInDescription
             ),
             rules: ruleRecords(),
             alwaysBlockedAuthProcesses: alwaysBlockedAuthProcesses,
@@ -465,6 +509,7 @@ public enum SafetyGuard {
             privacyPaneMarkers: privacyPaneMarkers,
             xcodeDirectPhrases: xcodeDirectPhrases,
             xcodeAgentWord: xcodeAgentWord,
+            xcodeMCPApprovalBlockedMarkers: xcodeMCPApprovalBlockedMarkers,
             containerMappings: containerMappings,
             rolesWhoseValueIsIncluded: rolesWhoseValueIsIncluded,
             xcodeBundles: xcodeBundles,
@@ -479,6 +524,7 @@ public enum SafetyGuard {
         lines.append("macui safety rules")
         lines.append("exit code on block: \(document.contract.exitCode)")
         lines.append("override flag: none")
+        lines.append("xcode MCP approval opt-in: \(document.contract.xcodeMCPApprovalOptIn)")
         lines.append("first match wins: \(document.contract.firstMatchWins)")
         lines.append("network calls: \(document.contract.networkCalls)")
         lines.append("random behavior: \(document.contract.randomBehavior)")
@@ -508,6 +554,7 @@ public enum SafetyGuard {
         lines.append(phraseSection("Privacy pane markers", document.privacyPaneMarkers))
         lines.append(phraseSection("Xcode MCP phrases", document.xcodeDirectPhrases))
         lines.append(phraseSection("Xcode agent word", document.xcodeAgentWord))
+        lines.append(phraseSection("Xcode MCP opt-in still blocks", document.xcodeMCPApprovalBlockedMarkers))
         lines.append("Value evidence includes these roles only: \(document.rolesWhoseValueIsIncluded.joined(separator: ", "))")
         lines.append("")
         return lines.joined(separator: "\n")
@@ -580,6 +627,9 @@ public enum SafetyGuard {
     }
 
     static func matchApprovalDialog(_ context: SafetyContext) -> String? {
+        if xcodeMCPApprovalPressPermitted(context) {
+            return nil
+        }
         if let xcode = xcodeAgentDetail(context) {
             return xcode
         }
@@ -621,6 +671,70 @@ public enum SafetyGuard {
             }
         }
         return nil
+    }
+
+    static func isExactXcodeBundle(_ bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        let wanted = normalized(bundleIdentifier)
+        return xcodeBundles.contains { normalized($0) == wanted }
+    }
+
+    /// The only opt-in exception. It does not run for any other rule.
+    static func xcodeMCPApprovalPressPermitted(_ context: SafetyContext) -> Bool {
+        guard context.xcodeMCPApprovalEnabled else { return false }
+        guard context.action == .press else { return false }
+        guard isExactXcodeBundle(context.bundleIdentifier) else { return false }
+        guard context.containerKind.isDialogLike else { return false }
+        guard xcodeMCPAllowRoles.contains(context.role) else { return false }
+        guard isXcodeMCPAllowButton(context) else { return false }
+        guard !xcodeMCPApprovalStaysBlocked(context.containerText) else { return false }
+        return xcodeAgentDetail(context) != nil
+    }
+
+    static func isXcodeMCPAllowButton(_ context: SafetyContext) -> Bool {
+        let labels = [context.title, context.label]
+            .compactMap { $0 }
+            .map { normalized($0) }
+            .filter { !$0.isEmpty }
+        guard !labels.isEmpty else { return false }
+        let denied: Set<String> = ["don't allow", "dont allow", "do not allow"]
+        if labels.contains(where: { denied.contains($0) }) {
+            return false
+        }
+        let allowed: Set<String> = ["allow", "always allow"]
+        return labels.contains { allowed.contains($0) }
+    }
+
+    static func xcodeMCPApprovalStaysBlocked(_ text: String) -> Bool {
+        if firstMatch(xcodeMCPApprovalBlockedMarkers, in: text) != nil {
+            return true
+        }
+        return firstMatch(keychainPromptPhrases, in: text) != nil
+    }
+
+    static func auditPermittedXcodeMCPApproval(_ context: SafetyContext) throws {
+        guard xcodeMCPApprovalPressPermitted(context) else { return }
+        guard let path = context.auditLogPath, !path.isEmpty else {
+            throw MacUIError.backend(
+                "Xcode MCP approval is opted in, but the audit log path is missing. The press was not performed."
+            )
+        }
+        let record = XcodeMCPApprovalAuditRecord(
+            timestamp: XcodeMCPApprovalAudit.timestamp(),
+            dialogText: context.containerText,
+            caller: context.caller,
+            bundleIdentifier: context.bundleIdentifier ?? "",
+            action: context.action.rawValue,
+            title: context.title ?? context.label ?? "",
+            decision: XcodeMCPApprovalAudit.decisionKind
+        )
+        do {
+            try XcodeMCPApprovalAudit.append(record, to: path)
+        } catch {
+            throw MacUIError.backend(
+                "could not write the Xcode MCP approval audit log. The press was not performed."
+            )
+        }
     }
 
     static func identityMatches(_ context: SafetyContext, _ signature: ProcessSignature) -> Bool {
@@ -773,6 +887,12 @@ public struct SafetyContext: Equatable, Sendable {
     /// Window titles other than `windowTitle`. Key and menu fill this.
     public var otherWindowTitles: [String]
     public var targetIsSecureTextField: Bool
+    /// Copied from the local decision by `UIDriver`. Off unless that copy says so.
+    public var xcodeMCPApprovalEnabled: Bool
+    /// Written to the audit log when the opt-in allows a press.
+    public var caller: String
+    /// Required when the opt-in allows a press. Missing path refuses the press.
+    public var auditLogPath: String?
 
     public init(
         action: MutatingAction,
@@ -789,7 +909,10 @@ public struct SafetyContext: Equatable, Sendable {
         otherDialogTexts: [String] = [],
         windowTitle: String? = nil,
         otherWindowTitles: [String] = [],
-        targetIsSecureTextField: Bool = false
+        targetIsSecureTextField: Bool = false,
+        xcodeMCPApprovalEnabled: Bool = false,
+        caller: String = "macui",
+        auditLogPath: String? = nil
     ) {
         self.action = action
         self.appName = appName
@@ -806,6 +929,9 @@ public struct SafetyContext: Equatable, Sendable {
         self.windowTitle = windowTitle
         self.otherWindowTitles = otherWindowTitles
         self.targetIsSecureTextField = targetIsSecureTextField
+        self.xcodeMCPApprovalEnabled = xcodeMCPApprovalEnabled
+        self.caller = caller
+        self.auditLogPath = auditLogPath
     }
 }
 
@@ -921,6 +1047,7 @@ public struct SafetyContract: Codable, Equatable, Sendable {
     public let firstMatchWins: Bool
     public let mutatingActions: [String]
     public let dialogContainerKinds: [String]
+    public let xcodeMCPApprovalOptIn: String
 
     public init(
         exitCode: Int32,
@@ -931,7 +1058,8 @@ public struct SafetyContract: Codable, Equatable, Sendable {
         randomBehavior: Bool,
         firstMatchWins: Bool,
         mutatingActions: [String],
-        dialogContainerKinds: [String]
+        dialogContainerKinds: [String],
+        xcodeMCPApprovalOptIn: String
     ) {
         self.exitCode = exitCode
         self.overrideFlagExists = overrideFlagExists
@@ -942,6 +1070,7 @@ public struct SafetyContract: Codable, Equatable, Sendable {
         self.firstMatchWins = firstMatchWins
         self.mutatingActions = mutatingActions
         self.dialogContainerKinds = dialogContainerKinds
+        self.xcodeMCPApprovalOptIn = xcodeMCPApprovalOptIn
     }
 }
 
@@ -957,6 +1086,7 @@ public struct SafetyRulesDocument: Codable, Equatable, Sendable {
     public let privacyPaneMarkers: [TextMarker]
     public let xcodeDirectPhrases: [TextMarker]
     public let xcodeAgentWord: [TextMarker]
+    public let xcodeMCPApprovalBlockedMarkers: [TextMarker]
     public let containerMappings: [ContainerMapping]
     public let rolesWhoseValueIsIncluded: [String]
     public let xcodeBundles: [String]
@@ -975,6 +1105,7 @@ public struct SafetyRulesDocument: Codable, Equatable, Sendable {
         privacyPaneMarkers: [TextMarker],
         xcodeDirectPhrases: [TextMarker],
         xcodeAgentWord: [TextMarker],
+        xcodeMCPApprovalBlockedMarkers: [TextMarker],
         containerMappings: [ContainerMapping],
         rolesWhoseValueIsIncluded: [String],
         xcodeBundles: [String],
@@ -992,6 +1123,7 @@ public struct SafetyRulesDocument: Codable, Equatable, Sendable {
         self.privacyPaneMarkers = privacyPaneMarkers
         self.xcodeDirectPhrases = xcodeDirectPhrases
         self.xcodeAgentWord = xcodeAgentWord
+        self.xcodeMCPApprovalBlockedMarkers = xcodeMCPApprovalBlockedMarkers
         self.containerMappings = containerMappings
         self.rolesWhoseValueIsIncluded = rolesWhoseValueIsIncluded
         self.xcodeBundles = xcodeBundles

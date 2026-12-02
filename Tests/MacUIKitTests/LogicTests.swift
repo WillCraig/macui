@@ -144,13 +144,22 @@ final class LogicTests: XCTestCase {
 
         let linuxApps = CaptureOutput()
         let appsCode = await MacUICLI.run(["macui", "apps"], output: linuxApps)
+        #if os(macOS)
+        XCTAssertEqual(appsCode, 0)
+        XCTAssertTrue(linuxApps.stdoutText().contains("\"ok\":true"))
+        #else
         XCTAssertEqual(appsCode, 2)
         XCTAssertTrue(linuxApps.stdoutText().contains("\"exitCode\":2"))
+        #endif
 
         let permissions = CaptureOutput()
         let permissionsCode = await MacUICLI.run(["macui", "permissions"], output: permissions)
+        #if os(macOS)
+        XCTAssertEqual(permissionsCode, 0)
+        #else
         XCTAssertEqual(permissionsCode, 2)
         XCTAssertTrue(permissions.stdoutText().contains("\"unavailable\""))
+        #endif
         XCTAssertTrue(permissions.stdoutText().contains("\"promptsOrModifiesTCC\":false"))
         XCTAssertTrue(permissions.stdoutText().contains("Accessibility"))
         XCTAssertFalse(permissions.stdoutText().contains("AXIsProcessTrustedWithOptions"))

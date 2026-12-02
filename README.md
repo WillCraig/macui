@@ -163,6 +163,39 @@ macui run Demo/expect-blocked.json   # exits 3 on the password field; Run is not
 macui press --app MacUIDemo --title Allow
 ```
 
+### 10. Drive Xcode (opt-in Allow press)
+
+`macui xcode` drives Xcode through the same `UIDriver` and `ScriptRunner` as the other commands. The accessibility queries are a contract exercised by the mock tree. Confirm them on a live Mac before trusting a toolbar or navigator click. The checklist is in [ROADMAP.md](ROADMAP.md).
+
+```bash
+macui xcode scheme --select App
+macui xcode destination --select "My Mac"
+macui xcode simulator
+macui xcode simulator --select "iPhone 16 Simulator"
+macui xcode build [--scheme App] [--destination "iPhone 16 Simulator"]
+macui xcode run [--scheme App] [--destination "My Mac"]
+macui xcode test [--only-testing MyAppTests/MyClass/testFoo] [--until-failure 5]
+macui xcode stop
+macui xcode product clean
+macui xcode results [--navigator report|issue|test]
+macui xcode signing [--team "Personal Team"]
+macui xcode settings --tab accounts|components|intelligence
+macui xcode organizer archive|distribute|notarize
+macui xcode confirm trust|replace|revert
+```
+
+`--until-failure N` requires `--only-testing` and `N >= 1`. It presses the run control for that test up to N times and stops when a row for that test fails. Exit 4 means the navigator reported a failure. Exit 0 means every attempt passed. `xcode build` and `xcode test` do not press Allow.
+
+Xcode MCP and agent Allow sheets stay blocked unless a local decision says otherwise. The decision is off by default, accepts only bundle `com.apple.dt.Xcode`, and is stored in `~/Library/Application Support/macui/xcode-mcp-approval.json`. Each allowed press is appended to `xcode-mcp-approval-audit.log` beside it. System Settings, auth and password prompts, Keychain dialogs, and every other bundle stay blocked.
+
+```bash
+macui config allow-xcode-mcp-approval enable --bundle com.apple.dt.Xcode [--caller name]
+macui config allow-xcode-mcp-approval disable [--caller name]
+macui config allow-xcode-mcp-approval status
+```
+
+Exit codes: 0 success, 1 error, 2 needs macOS, 3 blocked by a safety rule, 4 (`xcode build`, `xcode test`, `xcode results`) a navigator row reports a failure.
+
 ## Building and testing
 
 Requires Swift 6 and, for the live backend and demo, macOS 14 or later. There are no third-party packages.
@@ -192,7 +225,7 @@ CI is [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `swift build` and 
 
 ## Safety, short version
 
-The only block decision is `SafetyGuard.evaluate` in [`Sources/MacUIKit/Safety/SafetyGuard.swift`](Sources/MacUIKit/Safety/SafetyGuard.swift). `UIDriver` calls `SafetyGuard.enforce` once before press, set-value, focus, menu, and key; read-only commands are always allowed. The five rules, in order, are `secureTextField`, `systemAuthProcess`, `privacySettingsPane`, `keychainPrompt`, and `approvalDialog`. Secure field values are removed from inspection output. The full table, the catalogs, and the line ranges are in [SAFETY.md](SAFETY.md).
+The only block decision is `SafetyGuard.evaluate` in [`Sources/MacUIKit/Safety/SafetyGuard.swift`](Sources/MacUIKit/Safety/SafetyGuard.swift). `UIDriver` calls `SafetyGuard.enforce` once before press, set-value, focus, menu, and key; read-only commands are always allowed. The five rules, in order, are `secureTextField`, `systemAuthProcess`, `privacySettingsPane`, `keychainPrompt`, and `approvalDialog`. Secure field values are removed from inspection output. A local decision can allow one press on Xcode's MCP or agent Allow button, and only for bundle `com.apple.dt.Xcode`; it is off by default. The full table, the catalogs, and the line ranges are in [SAFETY.md](SAFETY.md).
 
 ## Limits
 

@@ -66,6 +66,20 @@ public enum TreeBuilder {
         return nil
     }
 
+    /// Removes the first descendant with this identifier. The root itself is kept.
+    public static func remove(identifier: String, in raw: inout RawElement) -> Bool {
+        if let index = raw.children.firstIndex(where: { $0.identifier == identifier }) {
+            raw.children.remove(at: index)
+            return true
+        }
+        for index in raw.children.indices {
+            if remove(identifier: identifier, in: &raw.children[index]) {
+                return true
+            }
+        }
+        return false
+    }
+
     public static func setValue(identifier: String, value: String, in raw: inout RawElement) -> Bool {
         if raw.identifier == identifier {
             raw.value = value
