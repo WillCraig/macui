@@ -47,7 +47,7 @@ Safety policy: [SAFETY.md](SAFETY.md) lists every block rule, what each rule doe
 
 ### Output and library
 
-- **JSON on stdout by default**, with `--pretty` for plain text. Exit codes: `0` success, `1` error, `2` needs macOS, `3` blocked by a safety rule.
+- **JSON on stdout by default**, with `--pretty` for plain text. Exit codes: `0` success, `1` error, `2` needs macOS, `3` blocked by a safety rule, `4` an Xcode navigator row reports a failure.
 - **`MacUIKit` library** with a mockable `AXBackend` protocol and a `MockAXBackend` fixture backend, so driver and script behaviour can be tested on Linux.
 - **`MacUIDemo`** fixture app (macOS only) with a name field, password field, Run, Clear, and a camera-access prompt, used to demonstrate both allowed and refused actions.
 
@@ -209,8 +209,9 @@ swift build --show-bin-path    # contains macui, and on macOS MacUIDemo
 Test classes and filters:
 
 ```bash
-swift test --filter LogicTests        # paths, queries, tree building, keys, menus, overlay math, scripts, CLI
-swift test --filter SafetyGuardTests  # rule table, matchers, stderr text, source audit, driver enforcement
+swift test --filter LogicTests             # paths, queries, tree building, keys, menus, overlay math, scripts, CLI
+swift test --filter SafetyGuardTests       # rule table, matchers, stderr text, source audit, driver enforcement
+swift test --filter XcodeAutomationTests   # Xcode commands, the MCP opt-in, and the audit log
 ```
 
 On macOS only:
@@ -221,7 +222,7 @@ swift run MacUIDemo                    # the fixture app
 
 On Linux, `swift test` builds and tests the library, the CLI, and the test suite; the macOS backend and the `MacUIDemo` target are excluded from the package, `swift run MacUIDemo` reports no such product, and live commands exit 2 with `requires macOS`. `help`, `version`, and `safety-rules` run normally; `permissions` prints the instructions and reports both grants as `unavailable` with exit 2.
 
-CI is [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `swift build` and `swift test` on `macos-latest` and `ubuntu-latest` with Swift 6.2, on GitHub-hosted runners only.
+CI is [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `swift build` and `swift test` on `macos-latest` and `ubuntu-24.04` with Swift 6.2, on GitHub-hosted runners only. `ubuntu-latest` is 26.04, which the Swift setup action cannot install on.
 
 ## Safety, short version
 
