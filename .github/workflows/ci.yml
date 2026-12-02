@@ -13,7 +13,8 @@ jobs:
       matrix:
         os:
           - macos-latest
-          - ubuntu-latest
+          # ubuntu-latest is 26.04. swift-actions/setup-swift@v2 cannot install Swift there.
+          - ubuntu-24.04
     steps:
       - name: Require a GitHub-hosted runner
         run: |

@@ -29,10 +29,21 @@ public enum MockEvent: Equatable, Sendable {
 public struct MockPressEffect: Equatable, Sendable {
     public var targetIdentifier: String
     public var value: String
+    /// Each later press uses the next string, then stays on the last one.
+    public var laterValues: [String]
+    /// Removed from the mock tree after the value is applied.
+    public var removeIdentifier: String?
 
-    public init(targetIdentifier: String, value: String) {
+    public init(
+        targetIdentifier: String,
+        value: String,
+        laterValues: [String] = [],
+        removeIdentifier: String? = nil
+    ) {
         self.targetIdentifier = targetIdentifier
         self.value = value
+        self.laterValues = laterValues
+        self.removeIdentifier = removeIdentifier
     }
 }
 
@@ -117,12 +128,21 @@ public actor MockAXBackend: AXBackend {
             throw MacUIError.elementNotFound(path.canonical)
         }
         events.append(.press(path.canonical))
-        if let identifier = element.identifier, let effect = fixtures[index].effectsOnPress[identifier] {
-            _ = TreeBuilder.setValue(
-                identifier: effect.targetIdentifier,
-                value: effect.value,
-                in: &fixtures[index].root
-            )
+        if let identifier = element.identifier, var effect = fixtures[index].effectsOnPress[identifier] {
+            if !effect.targetIdentifier.isEmpty {
+                _ = TreeBuilder.setValue(
+                    identifier: effect.targetIdentifier,
+                    value: effect.value,
+                    in: &fixtures[index].root
+                )
+            }
+            if let removeIdentifier = effect.removeIdentifier {
+                _ = TreeBuilder.remove(identifier: removeIdentifier, in: &fixtures[index].root)
+            }
+            if !effect.laterValues.isEmpty {
+                effect.value = effect.laterValues.removeFirst()
+            }
+            fixtures[index].effectsOnPress[identifier] = effect
         }
     }
 

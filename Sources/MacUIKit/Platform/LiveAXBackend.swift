@@ -259,7 +259,11 @@ enum AXTree {
     }
 
     private static func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
-        copyAttribute(element, name) as? AXUIElement
+        guard let value = copyAttribute(element, name),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return value as! AXUIElement
     }
 
     private static func childElements(_ element: AXUIElement) -> [AXUIElement] {
@@ -267,9 +271,11 @@ enum AXTree {
     }
 
     private static func frame(_ element: AXUIElement) -> ElementFrame {
-        guard let value = copyAttribute(element, "AXFrame"), let axValue = value as? AXValue else {
+        guard let value = copyAttribute(element, "AXFrame"),
+              CFGetTypeID(value) == AXValueGetTypeID() else {
             return .zero
         }
+        let axValue = value as! AXValue
         var rect = CGRect.zero
         guard AXValueGetValue(axValue, .cgRect, &rect) else { return .zero }
         return ElementFrame(

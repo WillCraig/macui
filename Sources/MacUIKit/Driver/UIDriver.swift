@@ -2,12 +2,15 @@ import Foundation
 
 /// Drives a backend. The only safety decisions are the `SafetyGuard.enforce`
 /// calls below, one per mutating action, after the target has been read and
-/// before the backend is asked to change anything.
+/// before the backend is asked to change anything. `session` only copies the
+/// stored Xcode MCP decision into the context those calls already evaluate.
 public struct UIDriver: Sendable {
     private let backend: any AXBackend
+    private let session: SafetySession
 
-    public init(backend: any AXBackend) {
+    public init(backend: any AXBackend, session: SafetySession = .standard) {
         self.backend = backend
+        self.session = session
     }
 
     public func applications() async throws -> [AppInfo] {
@@ -29,7 +32,7 @@ public struct UIDriver: Sendable {
     public func press(app: String, selector: ElementSelector) async throws -> ElementSnapshot {
         let prepared = try await prepareTarget(.press, app: app, selector: selector)
         // Safety call site: press
-        try SafetyGuard.enforce(prepared.context)
+        try SafetyGuard.enforce(session.applied(to: prepared.context))
         if let failure = prepared.failure { throw failure }
         guard let element = prepared.element else {
             throw MacUIError.backend("press had no element")
@@ -42,7 +45,7 @@ public struct UIDriver: Sendable {
     public func setValue(app: String, selector: ElementSelector, value: String) async throws -> ElementSnapshot {
         let prepared = try await prepareTarget(.setValue, app: app, selector: selector)
         // Safety call site: set-value
-        try SafetyGuard.enforce(prepared.context)
+        try SafetyGuard.enforce(session.applied(to: prepared.context))
         if let failure = prepared.failure { throw failure }
         guard let element = prepared.element else {
             throw MacUIError.backend("set-value had no element")
@@ -55,7 +58,7 @@ public struct UIDriver: Sendable {
     public func focus(app: String, selector: ElementSelector) async throws -> ElementSnapshot {
         let prepared = try await prepareTarget(.focus, app: app, selector: selector)
         // Safety call site: focus
-        try SafetyGuard.enforce(prepared.context)
+        try SafetyGuard.enforce(session.applied(to: prepared.context))
         if let failure = prepared.failure { throw failure }
         guard let element = prepared.element else {
             throw MacUIError.backend("focus had no element")
@@ -71,7 +74,7 @@ public struct UIDriver: Sendable {
             menuContext(tree: tree, app: resolved, items: items)
         }
         // Safety call site: menu
-        try SafetyGuard.enforce(prepared.context)
+        try SafetyGuard.enforce(session.applied(to: prepared.context))
         if let failure = prepared.failure { throw failure }
         try await backend.menu(app: prepared.app, items: items)
     }
@@ -81,7 +84,7 @@ public struct UIDriver: Sendable {
             keyContext(tree: tree, app: resolved)
         }
         // Safety call site: key
-        try SafetyGuard.enforce(prepared.context)
+        try SafetyGuard.enforce(session.applied(to: prepared.context))
         if let failure = prepared.failure { throw failure }
         try await backend.key(app: prepared.app, combo: combo)
     }
