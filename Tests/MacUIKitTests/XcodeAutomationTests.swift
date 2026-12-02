@@ -481,8 +481,13 @@ final class XcodeAutomationTests: XCTestCase {
         XCTAssertTrue(forced.stdoutText().contains("\"blocked\":false"))
 
         let linux = CaptureOutput()
-        let linuxCode = await MacUICLI.run(["macui", "xcode", "stop"], output: linux)
+        let linuxCode = await MacUICLI.run(
+            ["macui", "xcode", "stop"],
+            output: linux,
+            makeDriver: { _ in nil }
+        )
         XCTAssertEqual(linuxCode, 2)
+        XCTAssertTrue(linux.stdoutText().contains("\"exitCode\":2"))
 
         let rules = CaptureOutput()
         let rulesCode = await MacUICLI.run(["macui", "safety-rules"], output: rules)
