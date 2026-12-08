@@ -33,13 +33,18 @@ jobs:
         with:
           bun-version: 1.4.5
 
-      - name: Generate version
-        run: bun scripts/version.ts --write-swift
-
       - name: Set up Swift
         uses: swift-actions/setup-swift@v2
         with:
           swift-version: "6.2"
+
+      # A clean checkout (and any SwiftPM dependent) must compile with no
+      # generation step: the tracked placeholder makes that true.
+      - name: Build (unstamped clean checkout)
+        run: swift build
+
+      - name: Generate version
+        run: bun scripts/version.ts --write-swift
 
       - name: Build
         run: swift build

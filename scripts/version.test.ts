@@ -11,6 +11,7 @@ import {
   isCommitOnMainChain,
   isValidVersion,
   parseMajorMinor,
+  PLACEHOLDER_VERSION,
   readBaseline,
   resolveHeadVersion,
   resolveLandingVersion,
@@ -112,6 +113,24 @@ describe("version calculation in this repo", () => {
     const version = resolveVersion();
     expect(isValidVersion(version)).toBe(true);
     expect(version.startsWith("0.1.")).toBe(true);
+  });
+
+  it("ships a tracked placeholder so a clean checkout compiles with no generation step", () => {
+    // A fresh clone must build before --write-swift ever runs; the file
+    // is committed with exactly the placeholder, never a stamped version.
+    const tracked = execSync("git ls-files Sources/MacUIKit/Model/MacUIGeneratedVersion.swift", {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    expect(tracked).toBe("Sources/MacUIKit/Model/MacUIGeneratedVersion.swift");
+    // ":file" reads the index, which in a clean checkout is the committed
+    // placeholder and locally is what is staged for the next commit.
+    const placeholder = execSync("git show :Sources/MacUIKit/Model/MacUIGeneratedVersion.swift", {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(placeholder).toContain(`public static let version = "${PLACEHOLDER_VERSION}"`);
+    expect(isValidVersion(PLACEHOLDER_VERSION)).toBe(false);
   });
 });
 

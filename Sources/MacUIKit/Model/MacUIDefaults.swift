@@ -4,7 +4,7 @@ import Foundation
 /// `SafetyGuard` does not read them, and they never skip a mutating action
 /// that the guard has allowed. A failed or truncated read is reported.
 public enum MacUIDefaults {
-    /// Git-derived version; generated before each build by scripts/version.ts.
+    /// Git-derived version; stamped by scripts/version.ts --write-swift before each build.
     public static let version = MacUIGeneratedVersion.version
     /// Default depth for `macui tree` when `--depth` is omitted.
     public static let treeDepth = 6
