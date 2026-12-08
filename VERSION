@@ -1,0 +1,5 @@
+# MAJOR.MINOR line and baseline for scripts/version.ts.
+# Change only on a deliberate MINOR or MAJOR bump (see AGENTS.md).
+MAJOR_MINOR=0.1
+BASELINE=116827f1cdb0dc588033906aaa0a259506749866
+STARTING_PATCH=1
