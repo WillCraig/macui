@@ -25,14 +25,40 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
 
       - name: Set up Swift
         uses: swift-actions/setup-swift@v2
         with:
           swift-version: "6.2"
 
+      # A clean checkout (and any SwiftPM dependent) must compile with no
+      # generation step: the tracked placeholder makes that true.
+      - name: Build (unstamped clean checkout)
+        run: swift build
+
+      - name: Generate version
+        run: bun scripts/version.ts --write-swift
+
       - name: Build
         run: swift build
 
       - name: Test
         run: swift test
+
+      - name: Version tests
+        run: bun test scripts/version.test.ts
+
+      - name: Check version
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
+          BASE_REF: ${{ github.event.pull_request.base.ref && format('origin/{0}', github.event.pull_request.base.ref) || 'origin/main' }}
+        run: bun scripts/version.ts --check --check-built

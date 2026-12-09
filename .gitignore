@@ -6,3 +6,6 @@ DerivedData/
 Demo/*.png
 macui-screenshot.png
 demo-screenshot.png
+# Build scratch path. (MacUIGeneratedVersion.swift is tracked: it holds the
+# 0.0.0-unstamped placeholder until scripts/version.ts --write-swift stamps it.)
+build/
